@@ -27,10 +27,7 @@ const Register = ({ onSwitch }) => {
 
   return (
     <div className="relative w-[380px] bg-gray-950 border border-gray-800 rounded-xl p-6 text-white shadow-2xl">
-      {/* Close */}
-      <button className="absolute top-3 right-3 text-gray-400 hover:text-white">
-        <FaTimes />
-      </button>
+
 
       <h2 className="text-2xl font-semibold text-center mb-1">
         Join Arena ⚔️

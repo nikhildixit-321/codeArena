@@ -14,11 +14,18 @@ const wrapCode = (code, language, input = null, functionName = 'solution') => {
   let sourceCode = code;
 
   if (language === 'javascript') {
+    let targetFunction = functionName || 'solution';
+    // Dynamically extract function name for JS
+    const jsMatch = code.match(/var\s+(\w+)\s*=\s*function/);
+    const jsMatch2 = code.match(/function\s+(\w+)\s*\(/);
+    if (jsMatch) targetFunction = jsMatch[1];
+    else if (jsMatch2) targetFunction = jsMatch2[1];
+
     if (input !== null) {
       if (code.includes('class Solution')) {
-        sourceCode += `\nconst sol = new Solution();\nconsole.log(JSON.stringify(sol.${functionName}(${input})));`;
+        sourceCode += `\nconst sol = new Solution();\nconsole.log(JSON.stringify(sol.${targetFunction}(${input})));`;
       } else {
-        sourceCode += `\nconsole.log(JSON.stringify(${functionName}(${input})));`;
+        sourceCode += `\nconsole.log(JSON.stringify(${targetFunction}(${input})));`;
       }
     }
   } else if (language === 'python') {
@@ -32,7 +39,13 @@ const wrapCode = (code, language, input = null, functionName = 'solution') => {
   } else if (language === 'cpp') {
     if (!code.includes('main(') && !code.includes('main (')) {
       const isClass = code.includes('class Solution');
-      const targetFunction = functionName || 'solution';
+      let targetFunction = functionName || 'solution';
+      
+      // Dynamically extract function name from user's C++ code to prevent mismatch
+      if (isClass) {
+        const match = code.match(/public:\s*[\w<>\s\*&:]+\s+(\w+)\s*\(/);
+        if (match) targetFunction = match[1];
+      }
 
       // Robust argument splitting for C++ (handling nested brackets)
       let argDecls = '';
@@ -159,7 +172,9 @@ const executeCode = async (code, testCases, language, functionName = 'solution')
       const stderr = result.stderr ? Buffer.from(result.stderr, 'base64').toString('utf8').trim() : '';
       const compile_output = result.compile_output ? Buffer.from(result.compile_output, 'base64').toString('utf8').trim() : '';
 
-      const passed = stdout === tc.output || stdout === tc.output.replace(/\s/g, '');
+      const cleanStdout = stdout.replace(/\s/g, '');
+      const cleanExpected = (tc.output || '').replace(/\s/g, '');
+      const passed = cleanStdout === cleanExpected || stdout === tc.output;
 
       results.push({
         passed,

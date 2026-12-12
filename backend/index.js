@@ -1,5 +1,11 @@
 const dotenv = require('dotenv');
 dotenv.config();
+const dns = require('dns');
+// Force IPv4 and reliable public DNS for Atlas SRV/TXT lookups on Windows networks
+if (dns.setDefaultResultOrder) {
+  dns.setDefaultResultOrder('ipv4first');
+}
+dns.setServers(['8.8.8.8', '1.1.1.1']);
 const express = require('express');
 const mongoose = require('mongoose');
 const session = require('express-session');
@@ -72,9 +78,21 @@ app.use(passport.initialize());
 app.use(passport.session());
 
 // Database connection
-mongoose.connect(process.env.MONGO_URI)
-  .then(() => console.log('MongoDB Connected'))
-  .catch(err => console.log('MongoDB Connection Error:', err));
+const connectDB = async () => {
+  try {
+    await mongoose.connect(process.env.MONGO_URI);
+    console.log('MongoDB Connected successfully');
+  } catch (err) {
+    console.error('MongoDB Connection Error:', err.message);
+    // Exit if cannot connect to DB
+    if (err.code === 'ENOTFOUND') {
+      console.error('DNS Error: Could not resolve MongoDB host. Please check your internet connection and DNS settings.');
+    }
+    process.exit(1);
+  }
+};
+
+connectDB();
 
 // Routes
 app.use('/api/auth', authRoutes);
@@ -90,6 +108,7 @@ app.get('/', (req, res) => {
 
 const { executeCode } = require('./utils/judge');
 const { submitToLeetCode } = require('./utils/leetcode');
+const { fetchQuestionDetails, parseTestCases } = require('./utils/leetcodeSync');
 const Match = require('./models/Match');
 const Question = require('./models/Question');
 const User = require('./models/User');
@@ -97,68 +116,102 @@ const User = require('./models/User');
 // Matchmaking Queue
 let waitingQueue = [];
 
+// Lazily fetch starterCode & functionName once for CSV-imported questions
+async function ensureStarterCode(question) {
+  if (!question || question.starterCode?.javascript) return question;
+
+  const langMap = {
+    javascript: ['javascript'],
+    python: ['python', 'python3'],
+    cpp: ['c++', 'cpp'],
+    java: ['java']
+  };
+
+  let starterCode = {};
+  let functionName = question.functionName || 'solution';
+
+  if (question.leetcodeSlug) {
+    try {
+      const details = await fetchQuestionDetails(question.leetcodeSlug);
+      const parsed = parseTestCases(details);
+      if (parsed.functionName) functionName = parsed.functionName;
+
+      for (const [ourLang, lcLangs] of Object.entries(langMap)) {
+        const snippet = details.codeSnippets?.find(
+          (s) => lcLangs.includes(s.lang.toLowerCase()) || lcLangs.includes(s.langSlug.toLowerCase())
+        );
+        if (snippet) starterCode[ourLang] = snippet.code;
+      }
+
+      if (Object.keys(starterCode).length > 0) {
+        await Question.findByIdAndUpdate(question._id, {
+          $set: { starterCode, functionName }
+        });
+        return { ...question, starterCode, functionName };
+      }
+    } catch (err) {
+      console.warn(`Starter code hydration skipped for ${question.leetcodeSlug}:`, err.message);
+    }
+  }
+
+  // Graceful fallback if API is unreachable
+  starterCode = {
+    javascript: `function ${functionName}() {\n  // Write your solution here\n}`,
+    python: `class Solution:\n    def ${functionName}(self):\n        pass`,
+    cpp: `class Solution {\npublic:\n    // Write your solution here\n};`,
+    java: `class Solution {\n    // Write your solution here\n}`
+  };
+  return { ...question, starterCode, functionName };
+}
+
 // ─────────────────────────────────────────────────────────────────────────
-// SMART QUESTION PICKER
-// Priority: unplayed + rating match → unplayed any → any (last resort)
-// Uses $sample for TRUE randomness (skip() is biased on large collections)
-// ─────────────────────────────────────────────────────────────────────────
-// ─────────────────────────────────────────────────────────────────────────
-// SMART QUESTION PICKER
-// Priority: unplayed + rating match → unplayed any → any (last resort)
-// Uses $sample for TRUE randomness (skip() is biased on large collections)
+// SMART QUESTION PICKER (DB-first using 2000+ CSV-imported questions)
+// Tiers: ±150 rank + unplayed → ±350 rank + unplayed → any unplayed → any
 // ─────────────────────────────────────────────────────────────────────────
 async function pickQuestion(user1Id, user2Id, avgRating) {
-  const ratingMin = Math.max(0, avgRating - 350); // Wider range for more variety
-  const ratingMax = avgRating + 350;
-
-  // Get union of both players' played question IDs
   const [u1, u2] = await Promise.all([
     User.findById(user1Id).select('playedQuestions'),
     User.findById(user2Id).select('playedQuestions')
   ]);
 
-  // Ensure we use mongoose ObjectIds for $nin to work correctly
   const playedIds = [
     ...(u1?.playedQuestions || []),
     ...(u2?.playedQuestions || [])
-  ].map(id => new mongoose.Types.ObjectId(id));
+  ].map((id) => new mongoose.Types.ObjectId(id));
 
-  // ── Level 1: rating match + neither player has played it ──────────────
-  let pipeline = [
+  const baseFilter = { 'testCases.0': { $exists: true } };
+  const unplayedFilter = playedIds.length ? { _id: { $nin: playedIds } } : {};
+
+  const tiers = [
+    // Tier 1: Tight rank match (±150) + unplayed
     {
-      $match: {
-        rating: { $gte: ratingMin, $lte: ratingMax },
-        'testCases.0': { $exists: true }, // Ensure valid test cases
-        ...(playedIds.length ? { _id: { $nin: playedIds } } : {})
-      }
+      ...baseFilter,
+      ...unplayedFilter,
+      rating: { $gte: Math.max(0, avgRating - 150), $lte: avgRating + 150 }
     },
-    { $sample: { size: 1 } }
+    // Tier 2: Wider rank match (±350) + unplayed
+    {
+      ...baseFilter,
+      ...unplayedFilter,
+      rating: { $gte: Math.max(0, avgRating - 350), $lte: avgRating + 350 }
+    },
+    // Tier 3: Any unplayed question
+    ...(playedIds.length ? [{ ...baseFilter, ...unplayedFilter }] : []),
+    // Tier 4: Purely random fallback
+    baseFilter
   ];
-  let results = await Question.aggregate(pipeline);
-  if (results.length > 0) return results[0];
 
-  // ── Level 2: any unplayed question (ignore rating) ────────────────────
-  if (playedIds.length > 0) {
-    pipeline = [
-      {
-        $match: {
-          'testCases.0': { $exists: true },
-          _id: { $nin: playedIds }
-        }
-      },
+  for (const matchFilter of tiers) {
+    const results = await Question.aggregate([
+      { $match: matchFilter },
       { $sample: { size: 1 } }
-    ];
-    results = await Question.aggregate(pipeline);
-    if (results.length > 0) return results[0];
+    ]);
+    if (results.length > 0) {
+      return ensureStarterCode(results[0]);
+    }
   }
 
-  // ── Level 3: all played — reset and pick any (user has seen everything!) ──
-  pipeline = [
-    { $match: { 'testCases.0': { $exists: true } } },
-    { $sample: { size: 1 } }
-  ];
-  results = await Question.aggregate(pipeline);
-  return results[0] || null;
+  return null;
 }
 
 // Record played question for both players after a match starts
@@ -171,20 +224,17 @@ async function markQuestionPlayed(user1Id, user2Id, questionId) {
 
 // Socket.io connection logic
 io.on('connection', (socket) => {
-  console.log('User connected:', socket.id);
 
   // Identity event to track user data on socket
   socket.on('identify', ({ userId, rating, username }) => {
     socket.data.userId = userId;
     socket.data.rating = rating;
     socket.data.username = username;
-    console.log(`User identified: ${userId} (${socket.id}) with rating ${rating} as ${username}`);
   });
 
   socket.on('joinMatchRoom', async ({ matchId }) => {
     try {
       socket.join(`match_${matchId}`);
-      console.log(`Socket ${socket.id} joined match room: match_${matchId}`);
 
       // Update the match document with the new socketId to prevent accidental disconnect penalties
       const match = await Match.findById(matchId);
@@ -195,7 +245,6 @@ io.on('connection', (socket) => {
           if (playerIndex !== -1) {
             match.players[playerIndex].socketId = socket.id;
             await match.save();
-            console.log(`Updated socketId for player ${userId} in match ${matchId}`);
           }
         }
       }
@@ -211,8 +260,6 @@ io.on('connection', (socket) => {
 
       const friend = await User.findById(friendId);
       if (!friend) return;
-
-      console.log(`User ${challenger.username} challenged friend ${friend.username}`);
 
       // Find friend's socket
       const sockets = await io.fetchSockets();

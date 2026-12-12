@@ -12,6 +12,8 @@ import {
 import SocialModal from '../../components/SocialModal';
 import { formatAvatarUrl, getRank } from '../../utils/formatters';
 
+// ye sb card hai jo show ho rha hai 
+
 const StatsCard = ({ label, value, icon: Icon, color, bg, trend, onClick }) => (
   <div
     onClick={onClick}
@@ -43,6 +45,8 @@ const ActionCard = ({ title, desc, icon: Icon, color, onClick }) => (
     </div>
   </button>
 );
+
+// ye sb deashboad pe content fetch karne ka fuction hai
 
 const DashboardContent = ({ isSocialOpen, setIsSocialOpen, onOpenSocial }) => {
   const { user } = useAuth();
@@ -101,10 +105,7 @@ const DashboardContent = ({ isSocialOpen, setIsSocialOpen, onOpenSocial }) => {
 
   return (
     <div className="flex flex-col min-h-screen bg-[#050505] text-white selection:bg-sky-500/30">
-      <div className="fixed top-0 left-0 w-full h-full overflow-hidden pointer-events-none z-0">
-        <div className="absolute top-[-10%] right-[-5%] w-[600px] h-[600px] bg-sky-500/10 blur-[130px] rounded-full opacity-60"></div>
-        <div className="absolute bottom-[-10%] left-[-10%] w-[500px] h-[500px] bg-indigo-600/10 blur-[120px] rounded-full opacity-50"></div>
-      </div>
+
 
       <div className="flex-1 p-6 md:p-8 overflow-y-auto custom-scrollbar relative z-10">
         <div className="max-w-7xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { FaGoogle, FaGithub, FaTimes } from "react-icons/fa";
+import { FaGoogle, FaGithub } from "react-icons/fa";
 
 const Login = ({ onSwitch }) => {
   const [email, setEmail] = useState('');
@@ -28,10 +28,7 @@ const Login = ({ onSwitch }) => {
 
   return (
     <div className="relative w-[380px] bg-gray-950 border border-gray-800 rounded-xl p-6 text-white shadow-2xl">
-      {/* Close */}
-      <button className="absolute top-3 right-3 text-gray-400 hover:text-white">
-        <FaTimes />
-      </button>
+
 
       <h2 className="text-2xl font-semibold text-center mb-1">
         Welcome Back 👋

@@ -9,9 +9,7 @@ const axios = require('axios');
  * @param {string} code - User's solution code
  */
 const submitToLeetCode = async (session, slug, questionId, lang, code) => {
-    // 1. We need a CSRF token. If the user doesn't provide it, we might try to extract it from the session cookie
-    // but usually user should provide it or we can fetch a page to get it.
-    // For simplicity, let's assume the user provides LEETCODE_SESSION which contains everything or we look for 'csrftoken' in it.
+    
 
     const cookies = session;
     const csrfMatch = cookies.match(/csrftoken=([^;]+)/);

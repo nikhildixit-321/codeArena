@@ -60,4 +60,7 @@ const QuestionSchema = new mongoose.Schema({
   }
 });
 
+QuestionSchema.index({ rating: 1 });
+QuestionSchema.index({ leetcodeSlug: 1 });
+
 module.exports = mongoose.model('Question', QuestionSchema);

@@ -11,11 +11,7 @@ const getExpectedScore = (Ra, Rb) => {
     return 1 / (1 + Math.pow(10, (Rb - Ra) / 400));
 };
 
-exports.startLoop = async (req, res) => {
-    // This function typically handles the matchmaking queue loop via sockets, 
-    // but here we might expose an endpoint to "get a match question"
-    // For simplicity, we'll return a random question suitable for a duel.
-};
+
 
 // Get a random question for the battle
 exports.getRandomQuestion = async (req, res) => {
