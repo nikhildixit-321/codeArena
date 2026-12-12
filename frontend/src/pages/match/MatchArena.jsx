@@ -1,15 +1,21 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useLocation, useNavigate, Link } from 'react-router-dom';
 import Editor from '@monaco-editor/react';
+import DOMPurify from 'dompurify';
 import socket from '../../api/socket';
 import api from '../../api/axios';
 import { useAuth } from '../../context/AuthContext';
 import {
+  ResizablePanelGroup,
+  ResizablePanel,
+  ResizableHandle
+} from '../../components/ui/resizable';
+import {
   Play, Send, Trophy, Timer, Zap, Shield, Swords,
   CheckCircle, XCircle, Terminal, Cpu, Code2,
-  Minimize2, Maximize2, AlertCircle, ChevronLeft,
+  Minimize2, Maximize2, AlertCircle, ChevronLeft, ChevronDown,
   Layout, Settings, ArrowRight, Minus, Lightbulb, Loader2,
-  MessageSquare, Smile
+  MessageSquare, Smile, RotateCcw
 } from 'lucide-react';
 
 const MatchArena = () => {
@@ -68,6 +74,12 @@ const MatchArena = () => {
   const [activeTab, setActiveTab] = useState('description');
   const [submissions, setSubmissions] = useState([]);
   const [isMobile, setIsMobile] = useState(window.innerWidth < 1024);
+  const [isLangOpen, setIsLangOpen] = useState(false);
+  const [isEditorMaximized, setIsEditorMaximized] = useState(false);
+  const [fontSize, setFontSize] = useState(() => {
+    const saved = parseInt(localStorage.getItem('arena_font_size'), 10);
+    return Number.isFinite(saved) ? Math.min(22, Math.max(12, saved)) : 15;
+  });
   const [customInput, setCustomInput] = useState('');
   const [consoleTab, setConsoleTab] = useState('results');
   const [runResult, setRunResult] = useState(null);
@@ -75,6 +87,7 @@ const MatchArena = () => {
   const [isWaitingForInput, setIsWaitingForInput] = useState(false);
   const [selectedCase, setSelectedCase] = useState(0);
   const inputRef = useRef(null);
+  const langMenuRef = useRef(null);
 
   // 💬 CHAT STATE
   const [chatMessages, setChatMessages] = useState([]);
@@ -106,22 +119,35 @@ const MatchArena = () => {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  useEffect(() => {
-    if (matchData.question?.starterCode?.[language]) {
-      setCode(matchData.question.starterCode[language]);
-    } else if (matchData.question?.functionName) {
-      const name = matchData.question.functionName;
-      if (language === 'javascript') {
-        setCode(`function ${name}() {\n  \n}`);
-      } else if (language === 'python') {
-        setCode(`def ${name}():\n    pass`);
-      } else {
-        setCode(STARTER_CODE[language] || '// Write code here');
-      }
-    } else {
-      setCode(STARTER_CODE[language] || '// Write code here');
+  const getStarterCode = (lang) => {
+    if (matchData.question?.starterCode?.[lang]) {
+      return matchData.question.starterCode[lang];
     }
+    if (matchData.question?.functionName) {
+      const name = matchData.question.functionName;
+      if (lang === 'javascript') return `function ${name}() {\n  \n}`;
+      if (lang === 'python') return `def ${name}():\n    pass`;
+    }
+    return STARTER_CODE[lang] || '// Write code here';
+  };
+
+  useEffect(() => {
+    setCode(getStarterCode(language));
   }, [language, matchData.question]);
+
+  useEffect(() => {
+    localStorage.setItem('arena_font_size', String(fontSize));
+  }, [fontSize]);
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (langMenuRef.current && !langMenuRef.current.contains(e.target)) {
+        setIsLangOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   useEffect(() => {
     // 1. Fetch match details if incomplete or mock
@@ -342,6 +368,27 @@ const MatchArena = () => {
       executeWithInput();
     }
   };
+
+  const handleResetCode = () => {
+    if (window.confirm('Reset editor to starter code?')) {
+      setCode(getStarterCode(language));
+    }
+  };
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleSubmit();
+        } else {
+          handleSampleRun();
+        }
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [code, language, isRunning, matchId]);
 
   const handleSubmit = () => {
     setConsoleTab('results');
@@ -587,11 +634,11 @@ const MatchArena = () => {
               <div className="text-[10px] text-red-500 font-bold">{matchData.opponent?.rating || 600} ELO</div>
             </div>
           </div>
-          <div className="absolute -bottom-6 left-1/2 -translate-x-1/2 whitespace-nowrap">
-            <div className={`text-[10px] font-black tracking-widest px-2 py-0.5 rounded ${opponentSubmitted ? 'bg-green-500 text-black animate-pulse' : 'bg-white/5 text-gray-500'}`}>
-              {opponentSubmitted ? 'OPPONENT FINISHED' : 'DUEL IN PROGRESS'}
+          {opponentSubmitted && (
+            <div className="hidden lg:block text-[10px] font-black tracking-widest px-2.5 py-1 rounded-full bg-green-500/20 border border-green-500/40 text-green-400 animate-pulse whitespace-nowrap">
+              OPPONENT FINISHED
             </div>
-          </div>
+          )}
         </div>
 
         {/* Right: Actions */}
@@ -640,47 +687,51 @@ const MatchArena = () => {
       )}
 
       {/* 2. Main Workspace */}
-      <div className="flex-1 flex overflow-hidden relative">
+      {(() => {
+        const rawDesc = matchData.question?.description || matchData.question?.content || 'No description available.';
+        const isHtmlDesc = /<[a-z][\s\S]*>/i.test(rawDesc);
 
-        {/* Left Panel: Problem Description - Hidden on mobile if not in Description tab */}
-        <div className={`
-          ${isMobile && activeTab !== 'description' && activeTab !== 'submissions' ? 'hidden' : 'flex'}
-          ${isMobile ? 'w-full fixed inset-0 z-10 pt-28 bg-[#0a0a0f]' : 'w-[400px] lg:w-[450px] border-r border-white/5'}
-          flex flex-col bg-[#0a0a0f]
-        `}>
-          {/* Tabs */}
-          <div className="flex border-b border-white/5">
-            <button
-              onClick={() => setActiveTab('description')}
-              className={`flex-1 py-3 text-xs font-bold uppercase tracking-wider border-b-2 transition-colors ${activeTab === 'description' ? 'border-sky-500 text-sky-400 bg-sky-500/5' : 'border-transparent text-gray-500 hover:text-white'}`}
-            >
-              Description
-            </button>
-            <button
-              onClick={() => setActiveTab('submissions')}
-              className={`flex-1 py-3 text-xs font-bold uppercase tracking-wider border-b-2 transition-colors ${activeTab === 'submissions' ? 'border-sky-500 text-sky-400 bg-sky-500/5' : 'border-transparent text-gray-500 hover:text-white'}`}
-            >
-              Submissions
-            </button>
-          </div>
+        const problemPanel = (
+          <div className="h-full flex flex-col bg-[#0a0a0f] min-w-0">
+            {/* Tabs */}
+            <div className="flex border-b border-white/5 shrink-0">
+              <button
+                onClick={() => setActiveTab('description')}
+                className={`flex-1 py-3 text-xs font-bold uppercase tracking-wider border-b-2 transition-colors ${activeTab === 'description' ? 'border-sky-500 text-sky-400 bg-sky-500/5' : 'border-transparent text-gray-500 hover:text-white'}`}
+              >
+                Description
+              </button>
+              <button
+                onClick={() => setActiveTab('submissions')}
+                className={`flex-1 py-3 text-xs font-bold uppercase tracking-wider border-b-2 transition-colors ${activeTab === 'submissions' ? 'border-sky-500 text-sky-400 bg-sky-500/5' : 'border-transparent text-gray-500 hover:text-white'}`}
+              >
+                Submissions {submissions.length > 0 && `(${submissions.length})`}
+              </button>
+            </div>
 
-          <div className="flex-1 overflow-y-auto custom-scrollbar p-6">
-            {activeTab === 'description' ? (
-              <div className="space-y-6">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-2xl font-black text-white">{matchData.question?.title}</h2>
-                  <span className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase border ${matchData.question?.difficulty === 'Hard' ? 'bg-red-500/10 text-red-400 border-red-500/20' :
-                    matchData.question?.difficulty === 'Medium' ? 'bg-yellow-500/10 text-yellow-400 border-yellow-500/20' :
-                      'bg-green-500/10 text-green-400 border-green-500/20'
-                    }`}>
-                    {matchData.question?.difficulty}
-                  </span>
-                </div>
+            <div className="flex-1 overflow-y-auto custom-scrollbar p-6">
+              {activeTab !== 'submissions' ? (
+                <div className="space-y-6">
+                  <div className="flex items-start justify-between gap-3">
+                    <h2 className="text-xl md:text-2xl font-black text-white leading-snug">{matchData.question?.title}</h2>
+                    <span className={`shrink-0 px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase border ${matchData.question?.difficulty === 'Hard' ? 'bg-red-500/10 text-red-400 border-red-500/20' :
+                      matchData.question?.difficulty === 'Medium' ? 'bg-yellow-500/10 text-yellow-400 border-yellow-500/20' :
+                        'bg-green-500/10 text-green-400 border-green-500/20'
+                      }`}>
+                      {matchData.question?.difficulty}
+                    </span>
+                  </div>
 
-                <div className="prose prose-invert prose-sm max-w-none text-gray-300 leading-relaxed"
-                  dangerouslySetInnerHTML={{ __html: matchData.question?.description || matchData.question?.content || 'No description available.' }}
-                >
-                </div>
+                  {isHtmlDesc ? (
+                    <div
+                      className="prose prose-invert prose-sm max-w-none text-gray-300 leading-relaxed"
+                      dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(rawDesc) }}
+                    />
+                  ) : (
+                    <div className="text-sm text-gray-300 leading-relaxed whitespace-pre-line">
+                      {rawDesc}
+                    </div>
+                  )}
 
                 {/* Constraints Section */}
                 {matchData.question?.constraints && matchData.question.constraints.length > 0 && (
@@ -781,54 +832,96 @@ const MatchArena = () => {
             )}
           </div>
         </div>
+        );
 
-        {/* Center Panel: Editor - Hidden on mobile if not in Editor tab */}
-        <div className={`
-          flex-1 flex flex-col min-w-0 bg-[#050505] relative
-          ${isMobile && activeTab !== 'editor' ? 'hidden' : 'flex'}
-        `}>
-          {/* Editor Toolbar */}
-          <div className="h-10 border-b border-white/5 flex items-center justify-between px-4 bg-[#0a0a0f]">
-            <div className="flex items-center gap-4">
-              <div className="relative group">
-                <button className="flex items-center gap-2 px-3 py-1 bg-[#15151a] hover:bg-[#1a1a20] rounded text-xs text-gray-300 border border-white/5 transition-colors">
+        const editorToolbar = (
+          <div className="h-10 border-b border-white/5 flex items-center justify-between px-4 bg-[#0a0a0f] shrink-0">
+            <div className="flex items-center gap-3">
+              <div className="relative" ref={langMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setIsLangOpen((prev) => !prev)}
+                  className="flex items-center gap-2 px-3 py-1 bg-[#15151a] hover:bg-[#1a1a20] rounded-lg text-xs text-gray-200 border border-white/10 transition-colors"
+                >
                   <Code2 size={12} className="text-sky-400" />
-                  <span className="capitalize">{languages.find(l => l.id === language)?.name}</span>
+                  <span>{languages.find(l => l.id === language)?.name}</span>
+                  <ChevronDown size={12} className={`text-gray-500 transition-transform ${isLangOpen ? 'rotate-180' : ''}`} />
                 </button>
-                {/* Simple Dropdown */}
-                <div className="absolute top-full left-0 mt-1 w-32 bg-[#15151a] border border-white/10 rounded-lg shadow-xl overflow-hidden hidden group-hover:block z-50">
-                  {languages.map(lang => (
-                    <button
-                      key={lang.id}
-                      onClick={() => setLanguage(lang.id)}
-                      className={`w-full text-left px-3 py-2 text-xs hover:bg-white/5 transition-colors ${language === lang.id ? 'text-sky-400 font-bold' : 'text-gray-400'}`}
-                    >
-                      {lang.name}
-                    </button>
-                  ))}
-                </div>
+                {isLangOpen && (
+                  <div className="absolute top-full left-0 mt-1 w-36 bg-[#15151a] border border-white/10 rounded-lg shadow-xl overflow-hidden z-50">
+                    {languages.map(lang => (
+                      <button
+                        key={lang.id}
+                        type="button"
+                        onClick={() => { setLanguage(lang.id); setIsLangOpen(false); }}
+                        className={`w-full text-left px-3 py-2 text-xs hover:bg-white/5 transition-colors ${language === lang.id ? 'text-sky-400 font-bold bg-sky-500/5' : 'text-gray-300'}`}
+                      >
+                        {lang.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-              <span className="text-xs text-gray-600">Auto-saved</span>
+              <span className="hidden sm:inline text-[11px] text-gray-500 font-mono">
+                Ctrl+Enter Run · Ctrl+Shift+Enter Submit
+              </span>
             </div>
-            <div className="flex items-center gap-2">
-              <button className="p-1.5 hover:bg-white/5 rounded text-gray-400 hover:text-white transition-colors">
-                <Minimize2 size={14} />
+            <div className="flex items-center gap-1.5">
+              {/* Font size controls */}
+              <div className="hidden sm:flex items-center bg-[#15151a] border border-white/5 rounded-lg overflow-hidden mr-1">
+                <button
+                  type="button"
+                  onClick={() => setFontSize((s) => Math.max(12, s - 1))}
+                  className="px-2 py-1 text-[11px] text-gray-400 hover:text-white hover:bg-white/5 transition-colors"
+                  title="Decrease font size"
+                >
+                  A-
+                </button>
+                <span className="px-1.5 text-[10px] font-mono text-gray-500">{fontSize}</span>
+                <button
+                  type="button"
+                  onClick={() => setFontSize((s) => Math.min(22, s + 1))}
+                  className="px-2 py-1 text-[11px] text-gray-400 hover:text-white hover:bg-white/5 transition-colors"
+                  title="Increase font size"
+                >
+                  A+
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={handleResetCode}
+                className="p-1.5 hover:bg-white/5 rounded-lg text-gray-400 hover:text-white transition-colors"
+                title="Reset to starter code"
+              >
+                <RotateCcw size={14} />
               </button>
+              {!isMobile && (
+                <button
+                  type="button"
+                  onClick={() => setIsEditorMaximized((prev) => !prev)}
+                  className={`p-1.5 rounded-lg transition-colors ${isEditorMaximized ? 'bg-sky-500/20 text-sky-400' : 'hover:bg-white/5 text-gray-400 hover:text-white'}`}
+                  title={isEditorMaximized ? 'Show problem panel' : 'Focus editor (hide problem panel)'}
+                >
+                  {isEditorMaximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                </button>
+              )}
             </div>
           </div>
+        );
 
-          <div className="flex-1 relative">
+        const editorCanvas = (
+          <div className="flex-1 relative min-h-0 h-full">
             <Editor
               height="100%"
               language={language}
               theme="vs-dark"
               value={code}
-              onChange={setCode}
+              onChange={(val) => setCode(val ?? '')}
               options={{
                 minimap: { enabled: false },
-                fontSize: 16,
+                fontSize,
                 fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
-                padding: { top: 24, bottom: 24 },
+                padding: { top: 20, bottom: 20 },
                 scrollBeyondLastLine: false,
                 automaticLayout: true,
                 cursorBlinking: 'smooth',
@@ -841,56 +934,59 @@ const MatchArena = () => {
             <button
               onClick={handleSampleRun}
               disabled={isRunning}
-              className="absolute bottom-6 right-24 w-14 h-14 bg-white/5 hover:bg-white/10 text-white rounded-full border border-white/10 shadow-xl flex items-center justify-center transition-all hover:scale-110 z-10 group disabled:opacity-50"
-              title="Run Code (Sample Cases)"
+              className="absolute bottom-6 right-24 w-13 h-13 bg-white/10 hover:bg-white/20 backdrop-blur text-white rounded-full border border-white/15 shadow-xl flex items-center justify-center transition-all hover:scale-110 z-10 disabled:opacity-50"
+              title="Run Code (Ctrl+Enter)"
             >
-              {isRunning ? <Loader2 size={24} className="animate-spin text-sky-400" /> : <Play size={24} className="ml-1 text-white" />}
+              {isRunning ? <Loader2 size={22} className="animate-spin text-sky-400" /> : <Play size={22} className="ml-0.5 text-white" />}
             </button>
 
             {/* Quick Submit FAB */}
             <button
               onClick={handleSubmit}
               disabled={isRunning}
-              className="absolute bottom-6 right-8 w-14 h-14 bg-sky-500 hover:bg-sky-400 rounded-full shadow-[0_0_30px_rgba(14,165,233,0.4)] flex items-center justify-center transition-all hover:scale-110 z-10 group disabled:opacity-50"
-              title="Submit Solution"
+              className="absolute bottom-6 right-8 w-13 h-13 bg-sky-500 hover:bg-sky-400 rounded-full shadow-[0_0_30px_rgba(14,165,233,0.4)] flex items-center justify-center transition-all hover:scale-110 z-10 disabled:opacity-50"
+              title="Submit Solution (Ctrl+Shift+Enter)"
             >
-              <Send size={24} fill="black" className="ml-0.5 text-black" />
+              <Send size={22} fill="black" className="ml-0.5 text-black" />
             </button>
           </div>
+        );
 
-          {/* Console Panel (Collapsible) */}
-          <div
-            className={`border-t border-white/5 bg-[#0a0a0f] flex flex-col transition-all duration-300 ease-in-out ${isTerminalOpen ? 'h-72' : 'h-10'}`}
-          >
-            <div className="h-10 flex items-center justify-between px-4 border-b border-white/5 bg-[#0a0a0f]">
-              <div className="flex items-center h-full">
-                <button
-                  onClick={() => { setConsoleTab('results'); setIsTerminalOpen(true); }}
-                  className={`h-full px-4 text-[10px] font-black uppercase tracking-widest transition-all border-b-2 ${consoleTab === 'results' ? 'border-sky-500 text-sky-500 bg-sky-500/5' : 'border-transparent text-gray-500 hover:text-gray-300'}`}
-                >
-                  Results
-                </button>
-                <button
-                  onClick={() => { setConsoleTab('output'); setIsTerminalOpen(true); }}
-                  className={`h-full px-4 text-[10px] font-black uppercase tracking-widest transition-all border-b-2 ${consoleTab === 'output' ? 'border-rose-500 text-rose-500 bg-rose-500/5' : 'border-transparent text-gray-500 hover:text-gray-300'}`}
-                >
-                  Console
-                </button>
-              </div>
-              <div className="flex items-center gap-3">
-                {result && (
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${result.allPassed ? 'bg-green-500/20 text-green-400' : 'bg-red-500/20 text-red-400'}`}>
-                    {result.allPassed ? 'PASSED' : 'FAILED'}
-                  </span>
-                )}
-                <button onClick={() => setIsTerminalOpen(!isTerminalOpen)} className="p-1.5 hover:bg-white/10 rounded transition-colors text-gray-500">
-                  {isTerminalOpen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-                </button>
-              </div>
+        const consoleHeader = (
+          <div className="h-10 shrink-0 flex items-center justify-between px-4 border-b border-white/5 bg-[#0a0a0f]">
+            <div className="flex items-center h-full">
+              <button
+                onClick={() => { setConsoleTab('results'); setIsTerminalOpen(true); }}
+                className={`h-full px-4 text-[10px] font-black uppercase tracking-widest transition-all border-b-2 ${consoleTab === 'results' ? 'border-sky-500 text-sky-500 bg-sky-500/5' : 'border-transparent text-gray-500 hover:text-gray-300'}`}
+              >
+                Results
+              </button>
+              <button
+                onClick={() => { setConsoleTab('output'); setIsTerminalOpen(true); }}
+                className={`h-full px-4 text-[10px] font-black uppercase tracking-widest transition-all border-b-2 ${consoleTab === 'output' ? 'border-rose-500 text-rose-500 bg-rose-500/5' : 'border-transparent text-gray-500 hover:text-gray-300'}`}
+              >
+                Console
+              </button>
             </div>
+            <div className="flex items-center gap-3">
+              {result && (
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${result.allPassed ? 'bg-green-500/20 text-green-400' : 'bg-red-500/20 text-red-400'}`}>
+                  {result.allPassed ? 'PASSED' : 'FAILED'}
+                </span>
+              )}
+              <button
+                onClick={() => setIsTerminalOpen(!isTerminalOpen)}
+                className="p-1.5 hover:bg-white/10 rounded transition-colors text-gray-500 hover:text-white"
+                title={isTerminalOpen ? 'Collapse console' : 'Expand console'}
+              >
+                {isTerminalOpen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              </button>
+            </div>
+          </div>
+        );
 
-            {/* Console Content */}
-            <div className="flex-1 overflow-hidden bg-[#050505]">
+        const consoleBody = (
+          <div className="flex-1 overflow-hidden bg-[#050505]">
               {consoleTab === 'results' ? (
                 <div className="h-full overflow-y-auto p-4 custom-scrollbar">
                   {result ? (
@@ -1002,10 +1098,61 @@ const MatchArena = () => {
                 </div>
               )}
             </div>
-          </div>
-        </div>
+        );
 
-      </div>
+        const rightPanel = (
+          <div className="h-full flex flex-col min-w-0 bg-[#050505] relative">
+            {editorToolbar}
+            {isTerminalOpen ? (
+              <ResizablePanelGroup direction="vertical" className="flex-1 min-h-0">
+                <ResizablePanel defaultSize={68} minSize={30}>
+                  {editorCanvas}
+                </ResizablePanel>
+                <ResizableHandle
+                  withHandle
+                  className="h-1.5 bg-white/5 hover:bg-sky-500/60 data-[resize-handle-active]:bg-sky-500 transition-colors cursor-row-resize"
+                />
+                <ResizablePanel defaultSize={32} minSize={18}>
+                  <div className="h-full flex flex-col bg-[#0a0a0f]">
+                    {consoleHeader}
+                    {consoleBody}
+                  </div>
+                </ResizablePanel>
+              </ResizablePanelGroup>
+            ) : (
+              <>
+                {editorCanvas}
+                <div className="border-t border-white/5 bg-[#0a0a0f]">
+                  {consoleHeader}
+                </div>
+              </>
+            )}
+          </div>
+        );
+
+        return (
+          <div className="flex-1 flex overflow-hidden relative min-h-0">
+            {isMobile ? (
+              activeTab === 'editor' ? rightPanel : problemPanel
+            ) : isEditorMaximized ? (
+              rightPanel
+            ) : (
+              <ResizablePanelGroup direction="horizontal" className="h-full w-full">
+                <ResizablePanel defaultSize={36} minSize={24} maxSize={60}>
+                  {problemPanel}
+                </ResizablePanel>
+                <ResizableHandle
+                  withHandle
+                  className="w-1.5 bg-white/5 hover:bg-sky-500/60 data-[resize-handle-active]:bg-sky-500 transition-colors cursor-col-resize"
+                />
+                <ResizablePanel defaultSize={64} minSize={35}>
+                  {rightPanel}
+                </ResizablePanel>
+              </ResizablePanelGroup>
+            )}
+          </div>
+        );
+      })()}
 
       {/* 4. CHAT SIDEBAR / DRAWER */}
       {isChatOpen && (
